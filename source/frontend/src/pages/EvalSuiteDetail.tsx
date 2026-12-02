@@ -4,6 +4,9 @@ import { getEvalSuite, updateEvalSuite } from '../services/evalSuitesApi';
 import type { EvalSuite } from '../services/evalSuitesApi';
 import { listEvalJobsBySuite, startEvalJobWithOverride, deleteEvalJob, updateEvalJobName } from '../services/evalApi';
 import type { EvalJob, EvalJobConfig } from '../services/evalApi';
+import RunCountField from '../components/RunCountField';
+import { startRepeatedRuns } from '../services/repeatRuns';
+import { isStalledRun } from '../services/runStatus';
 import { listTools } from '../services/toolsApi';
 import type { SavedTool } from '../services/toolsApi';
 import { listDemos } from '../services/demosApi';
@@ -23,6 +26,8 @@ function EvalSuiteDetail() {
   const [refreshing, setRefreshing] = useState(false);
   const [showRunEval, setShowRunEval] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [tcRunCount, setTcRunCount] = useState(1);
+  const [submitProgress, setSubmitProgress] = useState('');
 
   // Inline editing state
   const [editingSuiteName, setEditingSuiteName] = useState(false);
@@ -185,19 +190,28 @@ function EvalSuiteDetail() {
         }
         evalConfig.rubrics = rubrics;
       }
-      await startEvalJobWithOverride(evalConfig, agentConfigOverride, suiteId, '', suite.sourceAgentId || '');
+      const rep = await startRepeatedRuns(
+        evalConfig, agentConfigOverride, suiteId, suite.sourceAgentId || '', tcRunCount,
+        (k, n) => setSubmitProgress(n > 1 ? `Starting ${k} of ${n}...` : ''),
+      );
+      if (rep.failures.length > 0) {
+        alert(`Started ${rep.started} of ${rep.requested} runs. Failed: ${rep.failures.map(f => f.testName).join(', ')}`);
+      }
       resetForm();
       setShowRunEval(false);
       setIsSubmitting(false);
+      setSubmitProgress('');
       await fetchData();
     } catch (err) {
       setIsSubmitting(false);
+      setSubmitProgress('');
       alert(err instanceof Error ? err.message : 'Failed to start eval');
     }
   };
 
   const resetForm = () => {
     setTcName('');
+    setTcRunCount(1);
     setTcAgentId('');
     setTcTools('');
     setTcSonicModelId('');
@@ -405,9 +419,19 @@ function EvalSuiteDetail() {
                     )}
                   </td>
                   <td style={{ padding: '12px' }}>
-                    <span style={{ fontSize: '12px', padding: '2px 8px', background: c.bg, color: c.color, borderRadius: '4px' }}>
-                      {job.status.charAt(0) + job.status.slice(1).toLowerCase()}
-                    </span>
+                    {isStalledRun(job) ? (
+                      <span
+                        data-testid={`stalled-badge-${job.id}`}
+                        title="No backend update for over 16 minutes — the eval runner's 15-minute limit has passed, so this run is no longer executing and will not finish. Check the EvalRunnerLambda CloudWatch logs for where it stopped."
+                        style={{ fontSize: '12px', padding: '2px 8px', background: '#fffbeb', color: '#b45309', border: '1px solid #fde68a', borderRadius: '4px' }}
+                      >
+                        Stalled
+                      </span>
+                    ) : (
+                      <span style={{ fontSize: '12px', padding: '2px 8px', background: c.bg, color: c.color, borderRadius: '4px' }}>
+                        {job.status.charAt(0) + job.status.slice(1).toLowerCase()}
+                      </span>
+                    )}
                   </td>
                   <td style={{ padding: '12px', color: '#64748b', fontSize: '13px' }}>
                     {sonicModelId ? (sonicModelId.split('.').pop()?.split(':')[0] || sonicModelId) : 'Nova Sonic'}
@@ -765,9 +789,10 @@ function EvalSuiteDetail() {
               </div>
             </div>
 
-            <div style={{ display: 'flex', gap: '10px', marginTop: '20px', justifyContent: 'flex-end' }}>
+            <div style={{ display: 'flex', gap: '10px', marginTop: '20px', justifyContent: 'flex-end', alignItems: 'center' }}>
+              <RunCountField value={tcRunCount} onChange={setTcRunCount} disabled={isSubmitting} />
               <button onClick={() => { resetForm(); setShowRunEval(false); }} style={{ padding: '8px 16px', background: '#f1f5f9', border: '1px solid #e2e8f0', borderRadius: '8px', fontSize: '14px', cursor: 'pointer' }}>Cancel</button>
-              <button onClick={handleRunEval} disabled={!tcName.trim() || isSubmitting} style={{ padding: '8px 16px', background: '#6366f1', color: 'white', border: 'none', borderRadius: '8px', fontSize: '14px', fontWeight: 600, cursor: 'pointer', opacity: (tcName.trim() && !isSubmitting) ? 1 : 0.5 }}>{isSubmitting ? 'Running...' : 'Run'}</button>
+              <button onClick={handleRunEval} disabled={!tcName.trim() || isSubmitting} style={{ padding: '8px 16px', background: '#6366f1', color: 'white', border: 'none', borderRadius: '8px', fontSize: '14px', fontWeight: 600, cursor: 'pointer', opacity: (tcName.trim() && !isSubmitting) ? 1 : 0.5 }}>{isSubmitting ? (submitProgress || 'Running...') : (tcRunCount > 1 ? `Run ${tcRunCount}x` : 'Run')}</button>
             </div>
           </div>
         </div>
