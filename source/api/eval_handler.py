@@ -17,14 +17,18 @@ Handles:
 """
 
 import json
+import logging
 import os
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
 
 import boto3
+from botocore.exceptions import ClientError
 
 from auth_utils import get_user_context, check_item_access
+
+logger = logging.getLogger(__name__)
 
 REGION = os.environ.get("AWS_REGION", os.environ.get("AWS_DEFAULT_REGION", "us-east-1"))
 EVAL_TABLE_NAME = os.environ.get("EVAL_TABLE_NAME", "voice-agent-poc-eval-jobs")
@@ -256,6 +260,31 @@ def create_eval_job(agent_id, eval_config, user_ctx, batch_id=None, agent_config
     return job, None
 
 
+def _read_result_object(job_id, results_key, filename, parse_json):
+    """Read one fixed result object; return ``(content_or_None, fileStatus)``.
+
+    ``fileStatus`` is the additive ``ok | absent | read-failed`` enum:
+    ``absent`` means the object does not exist under the job's results prefix;
+    ``read-failed`` means it exists (or S3 itself errored) but could not be
+    read, decoded, or parsed. Read failures are logged with full detail
+    server-side only — raw exception text never reaches the payload.
+    """
+    key = f"{results_key}{filename}"
+    try:
+        obj = s3_client.get_object(Bucket=EVAL_RESULTS_BUCKET, Key=key)
+        raw = obj["Body"].read().decode("utf-8")
+        return (json.loads(raw) if parse_json else raw), "ok"
+    except ClientError as e:
+        code = e.response.get("Error", {}).get("Code", "")
+        if code in ("NoSuchKey", "404"):
+            return None, "absent"
+        logger.exception("eval results read failed: job=%s key=%s", job_id, key)
+        return None, "read-failed"
+    except Exception:
+        logger.exception("eval results read failed: job=%s key=%s", job_id, key)
+        return None, "read-failed"
+
+
 def handler(event, context):
     """Main Lambda handler — routes to appropriate function."""
     method = event.get("httpMethod", "")
@@ -408,10 +437,19 @@ def handler(event, context):
         return response(200, item)
 
     # --- GET /eval/jobs/{id}/results ---
-    if method == "GET" and "/results" in path:
-        # Extract job ID from path like /eval/jobs/{id}/results
-        parts = path.split("/")
-        job_id = parts[3] if len(parts) > 3 else ""
+    # Exact segment-split match: ONLY this route's matching changed; every
+    # sibling route keeps its existing matching (including its substring
+    # negations) untouched. Substring matching collided with nested routes
+    # and ids containing "results".
+    segments = path.strip("/").split("/")
+    if (
+        method == "GET"
+        and len(segments) == 4
+        and segments[0] == "eval"
+        and segments[1] == "jobs"
+        and segments[3] == "results"
+    ):
+        job_id = path_params.get("id") or segments[2]
         result = eval_table.get_item(Key={"id": job_id})
         item = result.get("Item")
         if not item:
@@ -425,35 +463,24 @@ def handler(event, context):
         if not results_key:
             return response(404, {"error": "No results available"})
 
-        # Fetch evaluation.json from S3
-        try:
-            eval_obj = s3_client.get_object(
-                Bucket=EVAL_RESULTS_BUCKET,
-                Key=f"{results_key}evaluation.json",
-            )
-            evaluation = json.loads(eval_obj["Body"].read().decode("utf-8"))
-        except Exception:
-            evaluation = None
-
-        # Fetch transcript
-        try:
-            transcript_obj = s3_client.get_object(
-                Bucket=EVAL_RESULTS_BUCKET,
-                Key=f"{results_key}transcript.txt",
-            )
-            transcript = transcript_obj["Body"].read().decode("utf-8")
-        except Exception:
-            transcript = None
-
-        # Fetch interaction log
-        try:
-            log_obj = s3_client.get_object(
-                Bucket=EVAL_RESULTS_BUCKET,
-                Key=f"{results_key}interaction_log.json",
-            )
-            interaction_log = json.loads(log_obj["Body"].read().decode("utf-8"))
-        except Exception:
-            interaction_log = None
+        # Fetch the three fixed result objects. Per object: ok -> content,
+        # absent/read-failed -> null field, with the distinction recorded in
+        # the additive fileStatus map. Nulls and every existing field keep
+        # their exact shape.
+        evaluation, evaluation_status = _read_result_object(
+            job_id, results_key, "evaluation.json", parse_json=True
+        )
+        transcript, transcript_status = _read_result_object(
+            job_id, results_key, "transcript.txt", parse_json=False
+        )
+        interaction_log, interaction_log_status = _read_result_object(
+            job_id, results_key, "interaction_log.json", parse_json=True
+        )
+        file_status = {
+            "evaluation": evaluation_status,
+            "transcript": transcript_status,
+            "interactionLog": interaction_log_status,
+        }
 
         # Generate presigned URLs for audio files
         audio_urls = {}
@@ -466,7 +493,9 @@ def handler(event, context):
                 ExpiresIn=900,
             )
         except Exception:
-            pass
+            # Best-effort: combined agent audio is optional; absence (or a
+            # presign failure) must never fail the results payload.
+            logger.debug("eval results: no combined agent audio: job=%s", job_id, exc_info=True)
 
         # Check for per-turn audio files
         try:
@@ -500,7 +529,9 @@ def handler(event, context):
             if turn_audio_urls:
                 audio_urls["turns"] = turn_audio_urls
         except Exception:
-            pass
+            # Best-effort: per-turn audio is optional; a listing/presign
+            # failure must never fail the results payload.
+            logger.debug("eval results: no per-turn audio: job=%s", job_id, exc_info=True)
 
         return response(200, {
             "jobId": job_id,
@@ -508,6 +539,7 @@ def handler(event, context):
             "transcript": transcript,
             "interactionLog": interaction_log,
             "audioUrls": audio_urls,
+            "fileStatus": file_status,
         })
 
     # --- GET /eval/batches/{id} ---

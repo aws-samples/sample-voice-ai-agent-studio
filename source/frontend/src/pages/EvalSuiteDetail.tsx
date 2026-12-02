@@ -7,6 +7,8 @@ import type { EvalJob, EvalJobConfig } from '../services/evalApi';
 import RunCountField from '../components/RunCountField';
 import { startRepeatedRuns } from '../services/repeatRuns';
 import { isStalledRun } from '../services/runStatus';
+import RunSelectionBar from '../components/RunSelectionBar';
+import RunSelectionCheckbox from '../components/RunSelectionCheckbox';
 import { listTools } from '../services/toolsApi';
 import type { SavedTool } from '../services/toolsApi';
 import { listDemos } from '../services/demosApi';
@@ -36,6 +38,9 @@ function EvalSuiteDetail() {
   const [editedSuiteDesc, setEditedSuiteDesc] = useState('');
   const [editingJobId, setEditingJobId] = useState<string | null>(null);
   const [editedJobName, setEditedJobName] = useState('');
+
+  // Bulk-download selection state; logic lives in RunSelectionBar/RunSelectionCheckbox.
+  const [selectedRunIds, setSelectedRunIds] = useState<string[]>([]);
 
   // Sort state
   const [sortKey, setSortKey] = useState<'name' | 'status' | 'model' | 'result' | 'created'>('created');
@@ -376,11 +381,15 @@ function EvalSuiteDetail() {
         </div>
       </div>
 
+      {/* Bulk result download: selection bar mount — logic lives in RunSelectionBar */}
+      <RunSelectionBar suiteName={suite.name} jobs={jobs} selectedIds={selectedRunIds} onSelectionChange={setSelectedRunIds} />
+
       {/* Eval Tasks table */}
       {jobs.length > 0 ? (
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '14px' }}>
           <thead>
             <tr style={{ borderBottom: '1px solid #e2e8f0' }}>
+              <th style={{ width: '36px', padding: '10px 12px' }} aria-label="Select run" />
               <th style={{ textAlign: 'left', padding: '10px 12px', color: '#64748b', fontWeight: 600, fontSize: '12px', textTransform: 'uppercase', cursor: 'pointer', userSelect: 'none' }} onClick={() => handleSort('name')}>Name<SortIcon column="name" /></th>
               <th style={{ textAlign: 'left', padding: '10px 12px', color: '#64748b', fontWeight: 600, fontSize: '12px', textTransform: 'uppercase', cursor: 'pointer', userSelect: 'none' }} onClick={() => handleSort('status')}>Status<SortIcon column="status" /></th>
               <th style={{ textAlign: 'left', padding: '10px 12px', color: '#64748b', fontWeight: 600, fontSize: '12px', textTransform: 'uppercase', cursor: 'pointer', userSelect: 'none' }} onClick={() => handleSort('model')}>Model / Expert<SortIcon column="model" /></th>
@@ -396,6 +405,9 @@ function EvalSuiteDetail() {
               const result = job.summary?.overallRating;
               return (
                 <tr key={job.id} style={{ borderBottom: '1px solid #f1f5f9', cursor: 'pointer' }} onClick={() => navigate(`/agents/${suite.sourceAgentId || '_'}/evaluation/${job.id}`)}>
+                  <td style={{ padding: '12px' }} onClick={(e) => e.stopPropagation()}>
+                    <RunSelectionCheckbox job={job} checked={selectedRunIds.includes(job.id)} onToggle={(jobId, checked) => setSelectedRunIds((prev) => (checked ? [...prev, jobId] : prev.filter((id) => id !== jobId)))} />
+                  </td>
                   <td style={{ padding: '12px', fontWeight: 500, color: '#6366f1' }} onClick={(e) => e.stopPropagation()}>
                     {editingJobId === job.id ? (
                       <input

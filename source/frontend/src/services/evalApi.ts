@@ -87,6 +87,12 @@ export interface EvalBatch {
   jobs?: EvalJob[];
 }
 
+/**
+ * Per-file read status in the results payload (additive). A missing
+ * fileStatus map (or a missing key) means a legacy server: treat as 'ok'.
+ */
+export type ResultFileStatus = 'ok' | 'read-failed' | 'absent';
+
 export interface EvalResults {
   jobId: string;
   evaluation: any;
@@ -95,6 +101,12 @@ export interface EvalResults {
   audioUrls?: {
     agentOutput?: string;
     turns?: Record<string, { agent?: string; user?: string }>;
+  };
+  /** Additive map keyed by the file fields; omitted by legacy servers. */
+  fileStatus?: {
+    evaluation?: ResultFileStatus;
+    transcript?: ResultFileStatus;
+    interactionLog?: ResultFileStatus;
   };
 }
 
