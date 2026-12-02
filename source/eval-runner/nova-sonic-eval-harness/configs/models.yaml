@@ -22,6 +22,12 @@ sonic_models:
   nova-sonic:
     model_id: "amazon.nova-2-sonic-v1:0"
     region: "us-east-1"
+  nova-2-sonic:
+    model_id: "amazon.nova-2-sonic-v1:0"
+    region: "us-east-1"
+  nova-2-5-sonic:
+    model_id: "amazon.nova-2-5-sonic"
+    region: "us-east-1"
 
 # Judge models (via Bedrock Converse API)
 judge_models:
