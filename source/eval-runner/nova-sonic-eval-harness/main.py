@@ -413,10 +413,17 @@ class LiveInteractionSession:
             await self.sonic.send_text_message(user_message)
 
         # Wait for turn completion with two-phase timeouts:
-        #   1) 120s for Nova Sonic to produce any response at all
-        #   2) 120s between each consecutive FINAL text (resets on every new FINAL)
-        response_timeout = 120.0  # Max wait for first response
-        final_stall_timeout = 120.0  # Max gap between consecutive FINAL texts
+        #   1) max wait for Nova Sonic to produce any response at all
+        #   2) max gap between consecutive FINAL texts (resets on every new FINAL)
+        # 20s replaces the previous 120s: in measured runs, every legitimately
+        # finalized turn completed within ~13s end-to-end, while stalled turns
+        # (dropped FINAL events) burned the full 120s before timing out. 20s
+        # keeps >1.5x headroom over the observed worst case and cuts a
+        # fully-stalled 15-turn run from ~32 min to ~5 min. This mitigates the
+        # stall; it does not fix the dropped-FINAL root cause. Revisit upward
+        # if long-running (non-mock) tools are placed mid-turn.
+        response_timeout = 20.0  # Max wait for first response
+        final_stall_timeout = 20.0  # Max gap between consecutive FINAL texts
         start_time = time.time()
 
         while not self.turn_complete and self.waiting_for_response:
